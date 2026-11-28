@@ -39,6 +39,7 @@ services:
     volumes:
       # Durable native endpoint state survives container restarts.
       - ./data:/data
+      - ./data/quota:/run/guardex-quota:ro
       # Writable only in the agent; private keys are never sent to the controller.
       - ./data/tls:/etc/guardex/tls
       # Management HTTPS certificates; restart the agent after renewal.

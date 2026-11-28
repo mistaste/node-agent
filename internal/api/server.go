@@ -75,6 +75,7 @@ func (s *Server) registerRoutes() {
 	if !s.cfg.MetricsOnly {
 		s.mux.HandleFunc("POST /v1/controller/reconcile", h.reconcileDesiredState)
 		s.mux.HandleFunc("POST /v1/users", h.nativeUserChange)
+		s.mux.HandleFunc("POST /v1/offline/quota/prepare", h.prepareOfflineQuota)
 		s.mux.HandleFunc("DELETE /v1/users/{uuid}", h.nativeUserChange)
 		s.mux.HandleFunc("POST /v1/system/restart", h.restartNode)
 	}

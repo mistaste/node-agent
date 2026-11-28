@@ -864,6 +864,7 @@ func (r *Reconciler) report(ctx context.Context, deployments []deploymentReport)
 	rawCapabilities, _ := json.Marshal(map[string]any{
 		"controller_polling":       true,
 		"hard_quota_version":       r.hardQuotaVersion(),
+		"offline_quota_version":    r.offlineQuotaVersion(),
 		"controller_tag_namespace": "gx-",
 		"durable_inventory":        true,
 		"startup_reconciliation":   true,
@@ -1012,6 +1013,13 @@ func (r *Reconciler) hardQuotaVersion() int {
 		}
 	}
 	if seen {
+		return 1
+	}
+	return 0
+}
+
+func (r *Reconciler) offlineQuotaVersion() int {
+	if r.cfg.OfflineQuotaEnabled && r.hardQuotaVersion() == 1 {
 		return 1
 	}
 	return 0
