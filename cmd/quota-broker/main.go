@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -16,6 +17,12 @@ func main() {
 	broker, err := hardquota.New(os.Getenv("CONTROLLER_URL"), os.Getenv("AGENT_SECRET"), os.Getenv("INTERNAL_SERVICE_TOKEN"))
 	if err != nil {
 		log.Fatal(err)
+	}
+	if configured := os.Getenv("GUARDEX_OFFLINE_QUOTA_WINDOW_MS"); configured != "" {
+		window, err := strconv.ParseInt(configured, 10, 64)
+		if err != nil || broker.SetOfflineWindowMillis(window) != nil {
+			log.Fatal("invalid offline quota window")
+		}
 	}
 	path := os.Getenv("GUARDEX_HARD_QUOTA_SOCKET")
 	if !filepath.IsAbs(path) {

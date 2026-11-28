@@ -11,6 +11,7 @@ import (
 
 type Config struct {
 	HardQuotaRequired      bool
+	OfflineQuotaEnabled    bool
 	ListenAddr             string
 	TLSCertFile            string
 	TLSKeyFile             string
@@ -43,6 +44,7 @@ func Load() *Config {
 		ListenAddr:             getenv("AGENT_LISTEN_ADDR", "0.0.0.0:8080"),
 		TLSCertFile:            getenv("AGENT_TLS_CERT_FILE", ""),
 		TLSKeyFile:             getenv("AGENT_TLS_KEY_FILE", ""),
+		OfflineQuotaEnabled:    validOfflineQuotaWindow(getenv("GUARDEX_OFFLINE_QUOTA_WINDOW_MS", "0")),
 		HardQuotaRequired:      strings.EqualFold(getenv("GUARDEX_HARD_QUOTA_REQUIRED", "false"), "true"),
 		Secret:                 getenv("AGENT_SECRET", "change-me-secret"),
 		MetricsInterval:        parseDuration(getenv("METRICS_INTERVAL", "15s")),
@@ -139,4 +141,9 @@ func (c *Config) ControllerPollingEnabled() bool {
 	}
 	parsed, err := url.Parse(strings.TrimSpace(c.ControllerURL))
 	return err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
+}
+
+func validOfflineQuotaWindow(raw string) bool {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	return err == nil && value > 0 && value <= 86400000
 }

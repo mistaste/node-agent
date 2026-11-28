@@ -19,6 +19,7 @@ import (
 )
 
 var ErrDenied = errors.New("traffic_quota_exhausted")
+var ErrUnavailable = errors.New("quota_controller_unavailable")
 
 func nonce() string {
 	var b [16]byte
@@ -34,6 +35,7 @@ func nonce() string {
 type Broker struct {
 	endpoint, secret, token, boot string
 	client                        *http.Client
+	offlineWindowMillis           int64
 	mu                            sync.Mutex
 	credits                       map[string]*credit
 	pendingMu                     sync.Mutex
@@ -51,13 +53,14 @@ type cachedGrant struct {
 	requestID string
 }
 type credit struct {
-	deniedUntil time.Time
-	parts       []cachedGrant
-	gate        chan struct{}
-	remaining   uint32
-	nextBatch   uint32
-	deadline    time.Time
-	issued      time.Time
+	deniedUntil   time.Time
+	parts         []cachedGrant
+	gate          chan struct{}
+	remaining     uint32
+	nextBatch     uint32
+	deadline      time.Time
+	issued        time.Time
+	lastValidated time.Time
 }
 
 func (b *Broker) creditFor(id string) *credit {
@@ -96,6 +99,104 @@ func New(endpoint, secret, token string) (*Broker, error) {
 	return &Broker{endpoint: strings.TrimRight(endpoint, "/") + "/v1/internal/node/traffic/reserve", secret: secret, token: token, boot: nonce(), credits: make(map[string]*credit), pending: make(map[string]unusedReturn), abandoned: make(map[string]abandonedReturn), client: &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("quota redirects forbidden") }}}, nil
 }
 
+// Opt-in rollout: old nodes and controllers keep the five-second contract.
+// A long lease is still a fully charged, node/boot/credential-bound reservation.
+func (b *Broker) SetOfflineWindowMillis(value int64) error {
+	if value < 0 || value > 86400000 {
+		return errors.New("invalid offline quota window")
+	}
+	b.offlineWindowMillis = value
+	return nil
+}
+
+const minimumOfflineWarmCredit uint32 = 1 << 20
+
+// Prepare reserves a shared pool without issuing bytes to a transport. A
+// versioned private opcode proves both broker support and a usable horizon.
+func (b *Broker) Prepare(ctx context.Context, id string) (uint32, uint32, error) {
+	if b.offlineWindowMillis == 0 || !validCredentialID(id) {
+		return 0, 0, ErrDenied
+	}
+	id = strings.ToLower(id)
+	c := b.creditFor(id)
+	if c == nil {
+		return 0, 0, ErrDenied
+	}
+	select {
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	case <-c.gate:
+	}
+	defer func() { c.gate <- struct{}{} }()
+	now := time.Now()
+	// A nearly expired legacy pool cannot certify a long offline preparation.
+	var unused []cachedGrant
+	kept := c.parts[:0]
+	c.remaining = 0
+	for _, part := range c.parts {
+		if part.deadline.After(now.Add(30 * time.Second)) {
+			kept = append(kept, part)
+			c.remaining += part.remaining
+		} else {
+			unused = append(unused, part)
+		}
+	}
+	c.parts = kept
+	b.returnUnused(ctx, id, unused)
+	if c.remaining < minimumOfflineWarmCredit {
+		part, err := b.reserve(ctx, id, maxBatch)
+		if err != nil {
+			if !errors.Is(err, ErrUnavailable) {
+				unused := c.parts
+				c.parts = nil
+				c.remaining = 0
+				b.returnUnused(ctx, id, unused)
+			}
+			return 0, 0, err
+		}
+		if part.remaining > 0 {
+			c.parts = append(c.parts, part)
+			c.remaining += part.remaining
+			c.deadline = part.deadline
+			c.issued = time.Now()
+			c.lastValidated = c.issued
+			c.nextBatch = maxBatch
+		}
+	}
+	if c.remaining < minimumOfflineWarmCredit || len(c.parts) == 0 {
+		return 0, 0, ErrDenied
+	}
+	deadline := c.parts[0].deadline
+	for _, part := range c.parts {
+		if part.deadline.Before(deadline) {
+			deadline = part.deadline
+		}
+	}
+	millis := time.Until(deadline).Milliseconds()
+	if millis <= 30000 || millis > 86400000 {
+		return 0, 0, ErrDenied
+	}
+	return c.remaining, uint32(millis), nil
+}
+
+func validCredentialID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i, ch := range id {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if ch != '-' {
+				return false
+			}
+			continue
+		}
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // Allocate spends only already charged credit, shared by all streams and both
 // directions of this credential. Credit is memory-only and expires no later than
 // its original five-second lease. Lost replies, expiry and restart burn credit.
@@ -103,19 +204,8 @@ func (b *Broker) Allocate(ctx context.Context, id string, n uint32, atomic bool)
 	if n == 0 {
 		return 0, nil
 	}
-	if n > 65536 || len(id) != 36 {
+	if n > 65536 || !validCredentialID(id) {
 		return 0, ErrDenied
-	}
-	for i, ch := range id {
-		if i == 8 || i == 13 || i == 18 || i == 23 {
-			if ch != '-' {
-				return 0, ErrDenied
-			}
-			continue
-		}
-		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
-			return 0, ErrDenied
-		}
 	}
 	id = strings.ToLower(id)
 	c := b.creditFor(id)
@@ -137,8 +227,24 @@ func (b *Broker) Allocate(ctx context.Context, id string, n uint32, atomic bool)
 	if !now.Before(c.deadline) {
 		c.nextBatch = firstBatch
 	}
+	if b.offlineWindowMillis > 0 && len(c.parts) > 0 && now.Sub(c.lastValidated) >= 30*time.Second {
+		c.lastValidated = now
+		for _, part := range c.parts {
+			if b.offlineAuthorizationDenied(ctx, id, part.requestID) {
+				unused := c.parts
+				c.parts = nil
+				c.remaining = 0
+				b.returnUnused(ctx, id, unused)
+				c.deniedUntil = time.Now().Add(30 * time.Second)
+				return 0, ErrDenied
+			}
+		}
+	}
 	if c.remaining < n && !now.Before(c.deniedUntil) {
 		batch := c.nextBatch
+		if b.offlineWindowMillis > 0 {
+			batch = maxBatch
+		}
 		if !c.issued.IsZero() && now.Before(c.deadline) && now.Sub(c.issued) < 2*time.Second {
 			batch *= 2
 			if batch > maxBatch {
@@ -151,12 +257,16 @@ func (b *Broker) Allocate(ctx context.Context, id string, n uint32, atomic bool)
 		part, e := b.reserve(ctx, id, batch)
 		amount, deadline := part.remaining, part.deadline
 		if e != nil {
-			unused := c.parts
-			c.parts = nil
-			c.remaining = 0
-			b.returnUnused(ctx, id, unused)
 			c.deniedUntil = time.Now().Add(250 * time.Millisecond)
-			return 0, e
+			if b.offlineWindowMillis == 0 || !errors.Is(e, ErrUnavailable) {
+				unused := c.parts
+				c.parts = nil
+				c.remaining = 0
+				b.returnUnused(ctx, id, unused)
+				return 0, e
+			}
+			// Loss of the controller cannot revoke already-paid, unexpired credit.
+			// Explicit denial still clears it immediately through the branch above.
 		}
 		if amount == 0 {
 			c.deniedUntil = time.Now().Add(250 * time.Millisecond)
@@ -168,6 +278,7 @@ func (b *Broker) Allocate(ctx context.Context, id string, n uint32, atomic bool)
 			c.deadline = deadline
 			c.nextBatch = batch
 			c.issued = time.Now()
+			c.lastValidated = c.issued
 		}
 	}
 	b.returnUnused(ctx, id, expireCredit(c, time.Now()))
@@ -221,14 +332,35 @@ type remoteGrant struct {
 	SettlementVersion int       `json:"settlement_version"`
 }
 
+// Only an authenticated, explicit denial cancels a prepaid unexpired pool.
+// Network loss and server failure retain its original byte/time bounds.
+func (b *Broker) offlineAuthorizationDenied(ctx context.Context, id, requestID string) bool {
+	body, _ := json.Marshal(map[string]string{"request_id": requestID, "boot_id": b.boot, "client_uuid": id})
+	endpoint := strings.TrimSuffix(b.endpoint, "/reserve") + "/authorize"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Node-Secret", b.secret)
+	req.Header.Set("X-Service-Token", b.token)
+	response, err := b.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	return response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusUnauthorized
+}
+
 func (b *Broker) fetchReservation(ctx context.Context, id string, n uint32, requestID string) (remoteGrant, error, bool) {
 	payload := struct {
-		RequestID  string `json:"request_id"`
-		BootID     string `json:"boot_id"`
-		ClientUUID string `json:"client_uuid"`
-		Bytes      uint32 `json:"bytes"`
-		Atomic     bool   `json:"atomic"`
-	}{requestID, b.boot, id, n, false}
+		RequestID           string `json:"request_id"`
+		BootID              string `json:"boot_id"`
+		ClientUUID          string `json:"client_uuid"`
+		Bytes               uint32 `json:"bytes"`
+		Atomic              bool   `json:"atomic"`
+		OfflineWindowMillis int64  `json:"offline_window_ms,omitempty"`
+	}{requestID, b.boot, id, n, false, b.offlineWindowMillis}
 	body, e := json.Marshal(payload)
 	if e != nil {
 		return remoteGrant{}, e, false
@@ -267,12 +399,18 @@ func (b *Broker) reserve(ctx context.Context, id string, n uint32) (cachedGrant,
 	requestID := nonce()
 	started := time.Now()
 	uncertain := false
+	unavailable := false
 	for attempt := 0; attempt < 2; attempt++ {
 		grant, e, maybeCharged := b.fetchReservation(ctx, id, n, requestID)
 		uncertain = uncertain || maybeCharged
+		unavailable = maybeCharged
 		if e == nil {
 			deadline := started.Add(time.Duration(grant.ValidForMillis)*time.Millisecond - 100*time.Millisecond)
-			if grant.SettlementVersion == 1 && grant.ValidForMillis > 100 && grant.ValidForMillis <= 5000 && time.Since(started) <= 2*time.Second && time.Now().Before(deadline) {
+			maximumLease := int64(5000)
+			if b.offlineWindowMillis > 0 {
+				maximumLease = b.offlineWindowMillis
+			}
+			if grant.SettlementVersion == 1 && grant.ValidForMillis > 100 && grant.ValidForMillis <= maximumLease && time.Since(started) <= 2*time.Second && time.Now().Before(deadline) {
 				return cachedGrant{remaining: grant.Bytes, deadline: deadline, requestID: requestID}, nil
 			}
 			// A complete but unusable grant was never handed to an engine.
@@ -297,6 +435,9 @@ func (b *Broker) reserve(ctx context.Context, id string, n uint32) (cachedGrant,
 			b.abandoned[requestID] = abandonedReturn{id, n}
 		}
 		b.pendingMu.Unlock()
+	}
+	if unavailable {
+		return cachedGrant{}, ErrUnavailable
 	}
 	return cachedGrant{}, ErrDenied
 }
@@ -349,11 +490,23 @@ func (b *Broker) Serve(ctx context.Context, l net.Listener) error {
 			if _, e := io.ReadFull(c, frame[:]); e != nil {
 				return
 			}
-			if frame[36] > 1 || frame[37] > 1 {
+			if frame[36] > 2 || frame[37] > 1 ||
+				(frame[36] == 2 && (b.offlineWindowMillis == 0 || frame[37] != 0 || binary.BigEndian.Uint32(frame[38:]) != 0)) {
 				return
 			}
 			requestCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
+			if frame[36] == 2 {
+				amount, millis, err := b.Prepare(requestCtx, string(frame[:36]))
+				var reply [9]byte
+				if err == nil {
+					reply[0] = 1
+					binary.BigEndian.PutUint32(reply[1:5], amount)
+					binary.BigEndian.PutUint32(reply[5:], millis)
+				}
+				c.Write(reply[:])
+				return
+			}
 			n, e := b.Allocate(requestCtx, string(frame[:36]), binary.BigEndian.Uint32(frame[38:]), frame[37] == 1)
 			var reply [5]byte
 			if e == nil && n > 0 {
