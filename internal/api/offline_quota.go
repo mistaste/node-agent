@@ -69,5 +69,5 @@ func (h *handlers) prepareOfflineQuota(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "quota unavailable"})
 		return
 	}
-	writeJSON(w, 200, map[string]bool{"prepared": true})
+	writeJSON(w, 200, map[string]any{"prepared": true, "valid_for_ms": binary.BigEndian.Uint32(reply[5:])})
 }
