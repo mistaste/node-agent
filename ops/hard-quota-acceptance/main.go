@@ -252,8 +252,14 @@ func run() (map[string]any, error) {
 	}
 	defer func() { cmd.Process.Signal(syscall.SIGTERM); cmd.Wait() }()
 	proxy := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	readinessDialTimeout := 10 * time.Millisecond
+	if netem {
+		// The fixture injects 20±10ms per packet. A 10ms TCP dial
+		// can never qualify the listener under that deliberate delay.
+		readinessDialTimeout = 250 * time.Millisecond
+	}
 	if e := wait(ctx, func() bool {
-		c, e := net.DialTimeout("tcp", proxy, 10*time.Millisecond)
+		c, e := net.DialTimeout("tcp", proxy, readinessDialTimeout)
 		if e == nil {
 			c.Close()
 			return true
