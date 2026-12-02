@@ -18,6 +18,10 @@ use a free high TCP port and the host's existing valid management certificate.
 Restrict that management port to the controller source before starting it. Do
 not reuse the exit node's identity or expose its management secret to the
 companion. The normal verified controller HTTPS channel remains mandatory.
+If the host uses UFW, add only an owned TCP/443 listener allowance and the
+controller-source-only management-port allowance. Keep UFW enabled and preserve
+all existing exit/forwarding rules; an earlier nft accept does not override a
+later UFW drop. Remove exactly those two allowances on permanent rollback.
 
 Stage the new relay as a new managed server/role and lower-priority routes,
 outside the two published candidates while qualifying it. Require full pinned
