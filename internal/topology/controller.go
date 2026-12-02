@@ -64,6 +64,25 @@ func (c *Controller) Run(ctx context.Context) {
 		}
 	}
 }
+
+// StopRelayCompanion withdraws this identity before an intentional shutdown.
+// It never applies an exit tombstone or touches the host's ordinary controller.
+func (c *Controller) StopRelayCompanion(ctx context.Context) error {
+	if !c.applier.relayCompanion {
+		return ErrUnsafeDesiredState
+	}
+	state, err := c.applier.loadState()
+	if err != nil {
+		return err
+	}
+	if err := c.applier.RemoveUnassigned(ctx); err != nil {
+		return err
+	}
+	if state.Role != RoleRelay {
+		return nil
+	}
+	return c.report(ctx, NodeReport{Role: string(RoleRelay), ObservedRevision: state.Revision, Status: "disabled"}, "", nil)
+}
 func (c *Controller) sync(ctx context.Context) {
 	if err := c.SyncOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("[topology] reconciliation deferred: %v", err)

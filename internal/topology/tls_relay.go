@@ -26,18 +26,19 @@ const (
 // SNI, selects a controller-allowlisted fixed upstream, and then copies the
 // original byte stream without terminating TLS or observing application data.
 type TLSRelay struct {
-	mu          sync.RWMutex
-	targets     map[string]string
-	ln          net.Listener
-	sem         chan struct{}
-	startedAt   time.Time
-	accepted    uint64
-	active      uint64
-	completed   uint64
-	failures    map[string]uint64
-	targetStats map[string]*RelayTargetStats
-	lastFailure *RelayFailure
-	lastLogAt   map[string]time.Time
+	listenAddress string
+	mu            sync.RWMutex
+	targets       map[string]string
+	ln            net.Listener
+	sem           chan struct{}
+	startedAt     time.Time
+	accepted      uint64
+	active        uint64
+	completed     uint64
+	failures      map[string]uint64
+	targetStats   map[string]*RelayTargetStats
+	lastFailure   *RelayFailure
+	lastLogAt     map[string]time.Time
 }
 
 // RelayStats contains privacy-safe operational evidence for the blind relay.
@@ -73,7 +74,8 @@ type RelayFailure struct {
 
 func NewTLSRelay() *TLSRelay {
 	return &TLSRelay{
-		targets: make(map[string]string), sem: make(chan struct{}, maxRelayConnections),
+		listenAddress: fmt.Sprintf(":%d", tlsRelayInternalPort),
+		targets:       make(map[string]string), sem: make(chan struct{}, maxRelayConnections),
 		startedAt: time.Now().UTC(), failures: make(map[string]uint64),
 		targetStats: make(map[string]*RelayTargetStats), lastLogAt: make(map[string]time.Time),
 	}
@@ -96,7 +98,7 @@ func (r *TLSRelay) Update(targets []RelayTarget) error {
 		r.mu.Unlock()
 		return nil
 	}
-	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", tlsRelayInternalPort))
+	ln, err := net.Listen("tcp4", r.listenAddress)
 	if err != nil {
 		r.mu.Unlock()
 		return fmt.Errorf("listen blind TLS relay: %w", err)

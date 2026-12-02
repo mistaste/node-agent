@@ -18,6 +18,13 @@ func main() {
 	root := env("TOPOLOGY_ROOT", "/data/topology")
 	interval := duration(env("TOPOLOGY_RESYNC_INTERVAL", "30s"), 30*time.Second)
 	applier, err := topology.NewApplier(root)
+	switch strings.ToLower(env("TOPOLOGY_RELAY_COMPANION", "false")) {
+	case "true":
+		applier, err = topology.NewRelayCompanionApplier(root)
+	case "false":
+	default:
+		log.Fatal("[topology] invalid relay companion mode")
+	}
 	if err != nil {
 		log.Fatal("[topology] invalid local state directory")
 	}
@@ -37,6 +44,13 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	controller.Run(ctx)
+	if strings.EqualFold(env("TOPOLOGY_RELAY_COMPANION", "false"), "true") {
+		shutdown, done := context.WithTimeout(context.Background(), 6*time.Second)
+		defer done()
+		if err := controller.StopRelayCompanion(shutdown); err != nil {
+			log.Print("[topology] companion shutdown report deferred")
+		}
+	}
 }
 
 func env(key, fallback string) string {

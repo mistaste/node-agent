@@ -1,0 +1,37 @@
+[Unit]
+Description=Guardex separate reserve relay management identity
+After=network-online.target guardex-relay-companion-management-guard.service
+Requires=guardex-relay-companion-management-guard.service
+[Service]
+User=guardex-relay-companion
+Group=guardex-relay-companion
+EnvironmentFile=/etc/guardex-relay-companion/environment
+StateDirectory=guardex-relay-companion
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+TasksMax=256
+LimitCORE=0
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+ExecStart=/opt/guardex-relay-companion/metrics-agent
+CapabilityBoundingSet=
+LoadCredential=server.key:/etc/guardex-relay-companion/management.key
+LoadCredential=server.crt:/etc/guardex-relay-companion/fullchain.pem
+Environment=AGENT_TLS_KEY_FILE=%d/server.key
+Environment=AGENT_TLS_CERT_FILE=%d/server.crt
+MemoryMax=128M
+Environment=GOMEMLIMIT=96MiB
+CPUQuota=20%
+[Install]
+WantedBy=multi-user.target
