@@ -14,6 +14,9 @@ import (
 func NewRelayCompanionApplier(root string) (*Applier, error) {
 	a, err := NewApplier(root)
 	if err == nil {
+		if err := os.MkdirAll(a.root, 0700); err != nil {
+			return nil, err
+		}
 		a.relayCompanion = true
 		a.relayProxy.listenAddress = ":443"
 	}

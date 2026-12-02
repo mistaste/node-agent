@@ -21,7 +21,7 @@ func (r forbiddenCompanionRunner) Output(context.Context, string, ...string) ([]
 }
 func companionFixture(t *testing.T) (*Applier, DesiredState) {
 	t.Helper()
-	a, err := NewRelayCompanionApplier(t.TempDir())
+	a, err := NewRelayCompanionApplier(filepath.Join(t.TempDir(), "fresh-state"))
 	if err != nil {
 		t.Fatal(err)
 	}
