@@ -44,6 +44,7 @@ func (osRunner) Run(ctx context.Context, stdin []byte, name string, args ...stri
 }
 
 type Applier struct {
+	relayCompanion       bool
 	root                 string
 	routeTablePath       string
 	ipForwardPath        string
@@ -65,6 +66,9 @@ func NewApplier(root string) (*Applier, error) {
 }
 
 func (a *Applier) PublicKey() (string, error) {
+	if a.relayCompanion {
+		return "", ErrUnsafeDesiredState
+	}
 	private, err := a.ensurePrivateKey()
 	if err != nil {
 		return "", err
@@ -84,6 +88,9 @@ func (a *Applier) RelayStats() RelayStats {
 }
 
 func (a *Applier) Apply(ctx context.Context, state DesiredState) error {
+	if a.relayCompanion {
+		return a.applyRelayCompanion(ctx, state)
+	}
 	var err error
 	state, err = a.resolveLocalState(state)
 	if err != nil {
@@ -316,6 +323,9 @@ func defaultIPv4Interface(path string) (string, error) {
 // its synthetic revision. Losing the database role must withdraw forwarding;
 // an older empty revision can never be allowed to preserve a newer live route.
 func (a *Applier) RemoveUnassigned(ctx context.Context) error {
+	if a.relayCompanion {
+		return a.removeRelayCompanion(ctx)
+	}
 	current, err := a.loadState()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

@@ -18,6 +18,13 @@ func main() {
 	root := env("TOPOLOGY_ROOT", "/data/topology")
 	interval := duration(env("TOPOLOGY_RESYNC_INTERVAL", "30s"), 30*time.Second)
 	applier, err := topology.NewApplier(root)
+	switch strings.ToLower(env("TOPOLOGY_RELAY_COMPANION", "false")) {
+	case "true":
+		applier, err = topology.NewRelayCompanionApplier(root)
+	case "false":
+	default:
+		log.Fatal("[topology] invalid relay companion mode")
+	}
 	if err != nil {
 		log.Fatal("[topology] invalid local state directory")
 	}
