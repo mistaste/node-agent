@@ -1,0 +1,9 @@
+[Unit]
+Description=Guardex companion management source restriction
+After=network-online.target nftables.service
+Before=guardex-relay-companion-metrics.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/guardex-relay-companion/management-guard.py apply
+ExecStop=/opt/guardex-relay-companion/management-guard.py remove
