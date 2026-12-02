@@ -131,3 +131,28 @@ func TestControllerReportsAppliedRelayRevision(t *testing.T) {
 		t.Fatalf("unexpected observed report: %+v", reported)
 	}
 }
+
+func TestCompanionShutdownWithdrawsOnlyItsOwnIdentity(t *testing.T) {
+	a, state := companionFixture(t)
+	var reported NodeReport
+	controller, _ := testController(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requireNodeAuth(t, r)
+		if err := json.NewDecoder(r.Body).Decode(&reported); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	if err := controller.StopRelayCompanion(context.Background()); err != ErrUnsafeDesiredState {
+		t.Fatalf("ordinary applier accepted companion withdrawal: %v", err)
+	}
+	controller.applier = a
+	if err := a.Apply(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.StopRelayCompanion(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if reported.Role != "relay" || reported.Status != "disabled" || reported.ObservedRevision != state.Revision || a.relayProxy.ln != nil {
+		t.Fatalf("bad shutdown withdrawal: %+v", reported)
+	}
+}

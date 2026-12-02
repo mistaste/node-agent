@@ -44,6 +44,13 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	controller.Run(ctx)
+	if strings.EqualFold(env("TOPOLOGY_RELAY_COMPANION", "false"), "true") {
+		shutdown, done := context.WithTimeout(context.Background(), 6*time.Second)
+		defer done()
+		if err := controller.StopRelayCompanion(shutdown); err != nil {
+			log.Print("[topology] companion shutdown report deferred")
+		}
+	}
 }
 
 func env(key, fallback string) string {
