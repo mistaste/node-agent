@@ -32,6 +32,8 @@ jobs:
           python3 -m unittest discover -s ops -p 'test_*transport*.py'
           go test -race ./...
           go vet ./cmd/naive-idle-check ./cmd/transport-diagnose ./internal/transportdiag
+      - name: Verify certificate renewal under the endpoint UID
+        run: sudo sh ops/certbot/test-renewal-permissions.sh
       - name: Build the pinned production Caddy stage
         run: docker build --target caddy-naive -t guardex-caddy-idle-check .
       - name: Test idle CONNECT with actual compiled Caddy
