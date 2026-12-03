@@ -37,7 +37,10 @@ key_public=$(openssl pkey -in "$LINEAGE/privkey.pem" -pubout -outform DER | open
 temporary=$(mktemp -d "${TT_ROOT}/.cert-renew.XXXXXX")
 trap 'rm -rf -- "$temporary"' EXIT INT TERM
 install -m 0644 "$LINEAGE/fullchain.pem" "$temporary/fullchain.pem"
-install -m 0600 "$LINEAGE/privkey.pem" "$temporary/privkey.pem"
+# The endpoint drops to UID/GID 65532. QUIC loads the key for new handshakes,
+# so a root-only replacement silently breaks HTTP/3 after certificate renewal.
+# Set the dedicated runtime group before publishing the replacement inode.
+install -o 0 -g 65532 -m 0640 "$LINEAGE/privkey.pem" "$temporary/privkey.pem"
 mv "$temporary/fullchain.pem" "${TT_ROOT}/certs/fullchain.pem"
 mv "$temporary/privkey.pem" "${TT_ROOT}/certs/privkey.pem"
 
